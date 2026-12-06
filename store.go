@@ -28,6 +28,7 @@ type Record struct {
 	PID        int       `json:"pid,omitempty"`
 	PIDStart   uint64    `json:"pidStart,omitempty"`
 	Ended      bool      `json:"ended,omitempty"`
+	Done       string    `json:"done,omitempty"` // what the finished work achieved; empty while it is in progress
 	Told       string    `json:"told,omitempty"`
 	Model      string    `json:"model,omitempty"`
 	Transcript string    `json:"transcript,omitempty"`

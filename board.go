@@ -91,8 +91,17 @@ func boardFor(rs *RepoState) boardRepo {
 	row := boardRepo{Name: filepath.Base(mainDir(rs.Repo)), Path: mainDir(rs.Repo), Overlaps: []boardOverlap{}}
 	var shown []*Worktree
 	for _, w := range rs.Worktrees {
-		live := rs.liveIn(w.Path)
-		if len(live) == 0 && len(w.Changed) == 0 {
+		all := rs.liveIn(w.Path)
+		var live []*Record
+		for _, r := range all {
+			if r.Done == "" {
+				live = append(live, r)
+			}
+		}
+		// Finished work is left off: sessions that ran `tower done`, and a worktree whose
+		// sessions all did or whose remembered last session did. `tower log` lists what they achieved.
+		last := rs.Idle[w.Path]
+		if len(live) == 0 && (len(w.Changed) == 0 || len(all) > 0 || (last != nil && last.Done != "")) {
 			continue
 		}
 		entry := boardWorktree{Name: wtName(rs.Repo, w.Path), Path: w.Path, Branch: w.Branch, Changed: len(w.Changed), Sessions: []boardSession{}}

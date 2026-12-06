@@ -14,7 +14,8 @@ import (
 
 const (
 	hookBudget  = 2 * time.Second
-	intentRunes = 100
+	intentRunes = 140
+	doneRunes   = 280
 	warnFiles   = 5
 )
 
@@ -41,7 +42,10 @@ func (in hookInput) note(r *Record) {
 }
 
 // clean makes a one-line, printable, bounded intent out of arbitrary text.
-func clean(text string) string {
+func clean(text string) string { return cleanTo(text, intentRunes) }
+
+// cleanTo is clean with its own length limit.
+func cleanTo(text string, limit int) string {
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
 			if unicode.IsControl(r) || !unicode.IsPrint(r) {
@@ -52,8 +56,8 @@ func clean(text string) string {
 		if line == "" {
 			continue
 		}
-		if runes := []rune(line); len(runes) > intentRunes {
-			line = string(runes[:intentRunes-1]) + "…"
+		if runes := []rune(line); len(runes) > limit {
+			line = string(runes[:limit-1]) + "…"
 		}
 		return line
 	}
@@ -91,7 +95,7 @@ func runHook(st *Store, agent string, in io.Reader, out io.Writer) {
 	switch {
 	case input.Event == "SubagentStart":
 		if _, _, werr := where(ctx, input.Cwd); werr == nil {
-			text = "If you are doing implementation work in your own git worktree, you may register it on the tower board by running `tower intent \"<one line describing your work>\"` from that worktree."
+			text = "If you are doing implementation work in your own git worktree, you may register it on the tower board by running `tower intent \"<one line describing your work>\"` from that worktree, and `tower done \"<one line: what was accomplished>\"` from it when that work is finished."
 		}
 	case input.AgentID != "":
 		// Other events fired inside a subagent belong to the coordinator's record.
@@ -156,7 +160,8 @@ func hookStart(ctx context.Context, st *Store, agent string, input hookInput) (s
 	st.record(start)
 	var b strings.Builder
 	b.WriteString("tower tracks which agent sessions are working in this repository and warns when two worktrees change the same files.\n" +
-		"Run `tower intent \"<one line>\"` once you understand the task, `tower check` to see overlapping changes, and `tower board` for everything in flight.\n")
+		"Run `tower intent \"<one line>\"` once you understand the task, `tower check` to see overlapping changes, and `tower board` for everything in flight.\n" +
+		"When the work is finished, run `tower done \"<one line: what was accomplished>\"`. If it produced a pull request, include the link.\n")
 	all := st.all()
 	live := liveSet(all)
 	header := false
@@ -185,9 +190,12 @@ func hookPrompt(ctx context.Context, st *Store, agent string, input hookInput) (
 	r.LastPrompt = time.Now()
 	input.note(r)
 	first := false
-	if r.Intent == "" {
-		r.Intent = promptIntent(input.Prompt)
-		first = r.Intent != ""
+	if r.Intent == "" || r.Done != "" {
+		// A prompt after `tower done` starts new work, so its first line names the new intent.
+		if text := promptIntent(input.Prompt); text != "" {
+			r.Intent, first = text, true
+		}
+		r.Done = ""
 	}
 	if err := st.save(r); err != nil {
 		return "", err
@@ -280,7 +288,7 @@ func cmdIntent(st *Store, out io.Writer, cwd, text string) error {
 		// An existing record is left alone apart from its intent: inside Codex's sandbox the
 		// agent process is invisible, and refreshing the record would lose its process ID.
 		previous := top.Intent
-		top.Intent = text
+		top.Intent, top.Done = text, ""
 		if err := st.save(top); err != nil {
 			return err
 		}
@@ -304,24 +312,63 @@ func cmdIntent(st *Store, out io.Writer, cwd, text string) error {
 	return nil
 }
 
-// logIntent records an intent set by command, with the worktree's git state when it can be read in time.
-// Only the record's own worktree is read, under its own budget, so this stays cheap in repos with many worktrees.
+// logIntent records an intent set by command.
 func logIntent(st *Store, r *Record, previous string) {
-	ctx, cancel := context.WithTimeout(context.Background(), hookBudget)
-	defer cancel()
 	e := newEvent("intent", r)
 	e.Previous, e.Reason = previous, "command"
-	wts, mainHead, err := listWorktrees(ctx, r.Repo)
+	logAt(st, e)
+}
+
+// logAt records an event made by a command, with the worktree's git state when it can be read in time.
+// Only the event's own worktree is read, under its own budget, so this stays cheap in repos with many worktrees.
+func logAt(st *Store, e *Event) {
+	ctx, cancel := context.WithTimeout(context.Background(), hookBudget)
+	defer cancel()
+	wts, mainHead, err := listWorktrees(ctx, e.Repo)
 	if err != nil {
-		st.logf("intent event: %v", err)
+		st.logf("%s event: %v", e.Kind, err)
 	}
-	if w := findWorktree(wts, r.Worktree); w != nil {
+	if w := findWorktree(wts, e.Worktree); w != nil {
 		if w.Changed, w.Failed = changed(ctx, w, mainHead); w.Failed {
-			st.logf("intent event: could not read changes in %s", w.Path)
+			st.logf("%s event: could not read changes in %s", e.Kind, w.Path)
 		}
 		e.at(wts)
 	}
 	st.record(e)
+}
+
+// cmdDone marks the session's work in this worktree as finished and records what it achieved.
+func cmdDone(st *Store, out io.Writer, cwd, text string) error {
+	note := cleanTo(text, doneRunes)
+	if note == "" {
+		return errors.New(`usage: tower done "<one line: what was accomplished>"`)
+	}
+	id, _ := sessionFromEnv()
+	if id == "" {
+		return errors.New("no Claude Code or Codex session found in the environment")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hookBudget)
+	defer cancel()
+	_, worktree, err := where(ctx, cwd)
+	if err != nil {
+		return err
+	}
+	r := st.top(id)
+	if r != nil && r.Worktree != worktree {
+		r = st.load(st.path(&Record{ID: id, Sub: true, Worktree: worktree}))
+	}
+	if r == nil {
+		return errors.New(`this session has no work recorded in this worktree; run tower intent "<goal>" here first`)
+	}
+	r.Done = note
+	if err := st.save(r); err != nil {
+		return err
+	}
+	e := newEvent("done", r)
+	e.Note = note
+	logAt(st, e)
+	fmt.Fprintln(out, "tower: recorded")
+	return nil
 }
 
 // cmdCheck prints every overlap for the worktree the caller stands in.

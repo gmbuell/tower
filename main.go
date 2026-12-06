@@ -14,6 +14,8 @@ const usage = `tower: a board of local agent sessions, with overlap warnings bet
   tower [board] [--json]   every repo with live sessions or unmerged worktrees
   tower check              overlaps for the worktree you are in
   tower intent "<text>"    set this session's intent, or register a subagent's worktree
+  tower done "<text>"      mark the work finished and record what it achieved
+  tower log                what finished work achieved, oldest first
   tower install            add tower's hooks to Claude Code and Codex
   tower uninstall          remove them
   tower hook <agent>       called by the agent hooks
@@ -35,6 +37,10 @@ func main() {
 		err = cmdCheck(st, os.Stdout, cwd)
 	case "intent":
 		err = cmdIntent(st, os.Stdout, cwd, strings.Join(args, " "))
+	case "done":
+		err = cmdDone(st, os.Stdout, cwd, strings.Join(args, " "))
+	case "log":
+		err = cmdLog(st, os.Stdout)
 	case "hook":
 		if len(args) > 0 {
 			runHook(st, args[0], os.Stdin, os.Stdout)

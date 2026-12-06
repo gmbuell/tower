@@ -1,7 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
+	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"time"
 )
@@ -12,7 +17,7 @@ const eventFiles = 50
 // Session records only describe the present; this is what later analysis reads.
 type Event struct {
 	Time       time.Time      `json:"time"`
-	Kind       string         `json:"kind"` // start, intent, warn, clear, end
+	Kind       string         `json:"kind"` // start, intent, warn, clear, done, end
 	ID         string         `json:"id"`
 	Agent      string         `json:"agent"`
 	Sub        bool           `json:"sub,omitempty"`
@@ -20,6 +25,7 @@ type Event struct {
 	Worktree   string         `json:"worktree"`
 	Intent     string         `json:"intent,omitempty"`
 	Previous   string         `json:"previousIntent,omitempty"`
+	Note       string         `json:"note,omitempty"`   // done: what the work achieved
 	Reason     string         `json:"reason,omitempty"` // start source, end reason, or how the intent was set
 	Model      string         `json:"model,omitempty"`
 	Transcript string         `json:"transcript,omitempty"`
@@ -83,4 +89,35 @@ func (s *Store) record(e *Event) {
 	if err != nil {
 		s.logf("event log: %v", err)
 	}
+}
+
+// cmdLog prints what agents reported with `tower done`, oldest first so the newest ends up next to the prompt.
+// shortcut: prints the whole history; add a limit or a repo filter when it gets long.
+func cmdLog(st *Store, out io.Writer) error {
+	// Files are monthly and Glob sorts, so this reads in time order.
+	files, _ := filepath.Glob(filepath.Join(st.dir, "events", "*.jsonl"))
+	found := false
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		for line := range bytes.Lines(data) {
+			var e Event
+			if json.Unmarshal(line, &e) != nil || e.Kind != "done" {
+				continue
+			}
+			who := e.Agent
+			if e.Sub {
+				who += " subagent"
+			}
+			fmt.Fprintf(out, "%s  %s [%s]  %s\n  goal  %s\n  done  %s\n", e.Time.Local().Format("2006-01-02 15:04"),
+				filepath.Base(mainDir(e.Repo)), cmp.Or(e.Branch, "?"), who, e.Intent, e.Note)
+			found = true
+		}
+	}
+	if !found {
+		fmt.Fprintln(out, "tower: nothing finished yet")
+	}
+	return nil
 }

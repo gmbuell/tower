@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 var ctx = context.Background()
@@ -252,5 +254,127 @@ func TestPsInfo(t *testing.T) {
 	}
 	if !isAgentProc(os.Getpid(), filepath.Base(os.Args[0])) || isAgentProc(os.Getpid(), "claude") {
 		t.Fatalf("isAgentProc misreads %q", command)
+	}
+}
+
+// begin starts session id in cwd, makes it the caller's session and sets its intent by command.
+// It returns what the session was told at its start.
+func begin(t *testing.T, st *Store, id, cwd, intent string) string {
+	t.Helper()
+	told := hook(st, "SessionStart", id, cwd, "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", id)
+	if err := cmdIntent(st, io.Discard, cwd, intent); err != nil {
+		t.Fatal(err)
+	}
+	return told
+}
+
+func done(t *testing.T, st *Store, cwd, note string) {
+	t.Helper()
+	if err := cmdDone(st, io.Discard, cwd, note); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func boardText(t *testing.T, st *Store) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := cmdBoard(st, &b, false); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+func TestDoneHidesFinishedWork(t *testing.T) {
+	st, root, _, _ := setup(t)
+	begin(t, st, "S", root, "fix the parser bug")
+	write(t, filepath.Join(root, "a.txt"), "fixed\n")
+	if b := boardText(t, st); !strings.Contains(b, "fix the parser bug") {
+		t.Fatalf("work in progress should be on the board:\n%s", b)
+	}
+	done(t, st, root, "Fixed the parser")
+	if b := boardText(t, st); !strings.Contains(b, "nothing in flight") {
+		t.Fatalf("finished work should be off the board, even with uncommitted changes:\n%s", b)
+	}
+	hook(st, "SessionEnd", "S", root, "")
+	if b := boardText(t, st); !strings.Contains(b, "nothing in flight") {
+		t.Fatalf("finished work should stay off the board after its session ends:\n%s", b)
+	}
+}
+
+func TestDoneLeavesOtherSessionsOnBoard(t *testing.T) {
+	st, root, _, _ := setup(t)
+	begin(t, st, "S", root, "fix the parser bug")
+	begin(t, st, "T", root, "write the docs")
+	done(t, st, root, "Docs written")
+	if b := boardText(t, st); !strings.Contains(b, "fix the parser bug") || strings.Contains(b, "write the docs") {
+		t.Fatalf("only the unfinished session should be on the board:\n%s", b)
+	}
+}
+
+func TestNewWorkAfterDoneShowsAgain(t *testing.T) {
+	st, root, _, _ := setup(t)
+	begin(t, st, "S", root, "fix the parser bug")
+	done(t, st, root, "Fixed the parser")
+	hook(st, "UserPromptSubmit", "S", root, "now add tests")
+	if r := st.top("S"); r.Done != "" || r.Intent != "now add tests" {
+		t.Fatalf("a prompt after done should start new work named by the prompt, got %+v", r)
+	}
+	done(t, st, root, "Tests added")
+	if err := cmdIntent(st, io.Discard, root, "tune the lexer"); err != nil {
+		t.Fatal(err)
+	}
+	if r := st.top("S"); r.Done != "" {
+		t.Fatalf("a new intent should reopen the session, got %+v", r)
+	}
+	if b := boardText(t, st); !strings.Contains(b, "tune the lexer") {
+		t.Fatalf("new work should be back on the board:\n%s", b)
+	}
+}
+
+func TestLogListsFinishedWork(t *testing.T) {
+	st, root, wt1, wt2 := setup(t)
+	var log bytes.Buffer
+	if err := cmdLog(st, &log); err != nil || !strings.Contains(log.String(), "nothing finished yet") {
+		t.Fatalf("empty log: %v %q", err, log.String())
+	}
+	if told := begin(t, st, "S", root, "fix the parser bug"); !strings.Contains(told, "tower done") {
+		t.Fatalf("session start should name tower done, got %q", told)
+	}
+	if err := cmdIntent(st, io.Discard, wt1, "build the lexer"); err != nil {
+		t.Fatal(err)
+	}
+	done(t, st, root, "Fixed the parser; PR https://example.com/pull/41")
+	done(t, st, wt1, "Lexer built on branch one")
+	if err := cmdDone(st, io.Discard, wt2, "nothing here"); err == nil {
+		t.Fatal("done in a worktree where the session has no record should fail")
+	}
+	log.Reset()
+	if err := cmdLog(st, &log); err != nil {
+		t.Fatal(err)
+	}
+	at := 0
+	for _, want := range []string{
+		"repo [main]  claude\n", "goal  fix the parser bug\n", "done  Fixed the parser; PR https://example.com/pull/41\n",
+		"repo [one]  claude subagent\n", "goal  build the lexer\n", "done  Lexer built on branch one\n",
+	} {
+		i := strings.Index(log.String()[at:], want)
+		if i < 0 {
+			t.Fatalf("log should list finished work oldest first; %q is missing or out of order:\n%s", want, log.String())
+		}
+		at += i + len(want)
+	}
+	if strings.Contains(log.String(), "nothing here") {
+		t.Fatalf("a refused note should not be logged:\n%s", log.String())
+	}
+}
+
+func TestTextLimits(t *testing.T) {
+	st, root, _, _ := setup(t)
+	begin(t, st, "S", root, strings.Repeat("x", 200))
+	done(t, st, root, strings.Repeat("y", 300))
+	r := st.top("S")
+	if i, d := utf8.RuneCountInString(r.Intent), utf8.RuneCountInString(r.Done); i != 140 || d != 280 {
+		t.Fatalf("want an intent of 140 characters and a note of 280, got %d and %d", i, d)
 	}
 }
