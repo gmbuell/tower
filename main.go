@@ -16,7 +16,8 @@ const usage = `tower: a board of local agent sessions, with overlap warnings bet
   tower intent "<text>"    set this session's intent, or register a subagent's worktree
   tower done "<text>"      mark the work finished and record what it achieved;
                            add --next "<text>" for what still needs doing
-  tower log                what finished work achieved, oldest first
+  tower log                what finished work achieved, oldest first,
+                           each with the command that resumes its session
   tower install            add tower's hooks to Claude Code and Codex
   tower uninstall          remove them
   tower hook <agent>       called by the agent hooks

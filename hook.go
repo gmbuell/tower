@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -39,6 +40,10 @@ func (in hookInput) note(r *Record) {
 	}
 	if in.Path != "" && len(in.Path) <= 4096 {
 		r.Transcript = in.Path
+	}
+	// The agent keeps a session under the directory it started in, so later prompts do not move it.
+	if (r.Dir == "" || in.Event == "SessionStart") && filepath.IsAbs(in.Cwd) && len(in.Cwd) <= 4096 {
+		r.Dir = in.Cwd
 	}
 }
 
@@ -298,7 +303,7 @@ func cmdIntent(st *Store, out io.Writer, cwd, text string) error {
 		return nil
 	}
 	sub := &Record{ID: id, Agent: agent, Sub: true, Repo: repo, Worktree: worktree, Started: time.Now(),
-		Model: top.Model, Transcript: top.Transcript}
+		Model: top.Model, Transcript: top.Transcript, Dir: top.Dir}
 	previous := ""
 	if old := st.load(st.path(sub)); old != nil {
 		sub.Started, previous = old.Started, old.Intent

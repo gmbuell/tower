@@ -32,6 +32,7 @@ type Record struct {
 	Told       string    `json:"told,omitempty"`
 	Model      string    `json:"model,omitempty"`
 	Transcript string    `json:"transcript,omitempty"`
+	Dir        string    `json:"dir,omitempty"` // where the session was started; the agent resumes it from there
 }
 
 func (r *Record) seen() time.Time {

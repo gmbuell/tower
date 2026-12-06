@@ -369,6 +369,42 @@ func TestLogListsFinishedWork(t *testing.T) {
 	}
 }
 
+func TestLogGivesResumeCommand(t *testing.T) {
+	st, root, wt1, _ := setup(t)
+	dir := filepath.Join(root, "it's here")
+	os.Mkdir(dir, 0o755)
+	begin(t, st, "S", dir, "fix the parser bug")
+	// The agent keeps a session under the directory it started in, wherever later prompts come from.
+	hook(st, "UserPromptSubmit", "S", root, "carry on")
+	if err := cmdIntent(st, io.Discard, wt1, "build the lexer"); err != nil {
+		t.Fatal(err)
+	}
+	done(t, st, root, "Fixed the parser")
+	done(t, st, wt1, "Lexer built")
+	var log bytes.Buffer
+	if err := cmdLog(st, &log); err != nil {
+		t.Fatal(err)
+	}
+	want := "  resume  cd '" + root + `/it'\''s here' && claude --resume S` + "\n"
+	if strings.Count(log.String(), want) != 2 {
+		t.Fatalf("the session's note and its subagent's should each be followed by %q:\n%s", want, log.String())
+	}
+}
+
+func TestLogResumesCodexWithItsOwnCommand(t *testing.T) {
+	st, root, _, _ := setup(t)
+	runHook(st, "codex", strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"T","cwd":"`+root+`"}`), io.Discard)
+	t.Setenv("CODEX_THREAD_ID", "T")
+	done(t, st, root, "Docs written")
+	var log bytes.Buffer
+	if err := cmdLog(st, &log); err != nil {
+		t.Fatal(err)
+	}
+	if want := "  resume  cd " + root + " && codex resume T\n"; !strings.Contains(log.String(), want) {
+		t.Fatalf("log should have %q:\n%s", want, log.String())
+	}
+}
+
 func TestTextLimits(t *testing.T) {
 	st, root, _, _ := setup(t)
 	begin(t, st, "S", root, strings.Repeat("x", 200))
@@ -422,7 +458,7 @@ func TestLogListsEveryStatedGoalBeforeANote(t *testing.T) {
 	text := log.String()
 	first := "  goal  review the parser\n  goal  fix the parser bug\n  goal  add parser tests\n  done  Tests added\n  next  Review the pull request\n"
 	second := "  goal  tune the lexer\n  done  Lexer tuned\n"
-	if !strings.Contains(text, first) || !strings.HasSuffix(text, second) || strings.Count(text, "goal  ") != 4 || strings.Count(text, "next  ") != 1 {
+	if !strings.Contains(text, first+"  resume  ") || !strings.HasSuffix(text, second+"  resume  cd "+root+" && claude --resume S\n") || strings.Count(text, "goal  ") != 4 || strings.Count(text, "next  ") != 1 {
 		t.Fatalf("each note should follow the goals stated since the previous note, repeats dropped, with its next step:\n%s", text)
 	}
 }

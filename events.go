@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 )
 
 const eventFiles = 50
@@ -31,6 +33,7 @@ type Event struct {
 	Reason     string         `json:"reason,omitempty"` // start source, end reason, or how the intent was set
 	Model      string         `json:"model,omitempty"`
 	Transcript string         `json:"transcript,omitempty"`
+	Dir        string         `json:"dir,omitempty"` // where the session was started
 	Branch     string         `json:"branch,omitempty"`
 	Head       string         `json:"head,omitempty"`
 	Changed    *int           `json:"changedFiles,omitempty"`
@@ -49,7 +52,7 @@ type EventOverlap struct {
 
 func newEvent(kind string, r *Record) *Event {
 	return &Event{Time: time.Now(), Kind: kind, ID: r.ID, Agent: r.Agent, Sub: r.Sub, Repo: r.Repo,
-		Worktree: r.Worktree, Intent: r.Intent, Model: r.Model, Transcript: r.Transcript}
+		Worktree: r.Worktree, Intent: r.Intent, Model: r.Model, Transcript: r.Transcript, Dir: r.Dir}
 }
 
 // at adds what git knows about the event's worktree, when a sweep is available.
@@ -93,6 +96,29 @@ func (s *Store) record(e *Event) {
 	}
 }
 
+// resume is the shell command that reopens the event's session, or "" when its start directory is unknown.
+func (e *Event) resume() string {
+	if e.Dir == "" {
+		return ""
+	}
+	command := "claude --resume "
+	if e.Agent == "codex" {
+		command = "codex resume "
+	}
+	return "cd " + shellQuote(e.Dir) + " && " + command + shellQuote(e.ID)
+}
+
+// shellQuote makes text one literal shell word, so pasting the command cannot run anything else.
+func shellQuote(text string) string {
+	special := func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-", r)
+	}
+	if text != "" && !strings.ContainsFunc(text, special) {
+		return text
+	}
+	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
+}
+
 // cmdLog prints what agents reported with `tower done`, oldest first so the newest ends up next to the prompt.
 // shortcut: prints the whole history; add a limit or a repo filter when it gets long.
 func cmdLog(st *Store, out io.Writer) error {
@@ -131,6 +157,9 @@ func cmdLog(st *Store, out io.Writer) error {
 			fmt.Fprintf(out, "  done  %s\n", e.Note)
 			if e.Next != "" {
 				fmt.Fprintf(out, "  next  %s\n", e.Next)
+			}
+			if resume := e.resume(); resume != "" {
+				fmt.Fprintf(out, "  resume  %s\n", resume)
 			}
 			delete(goals, key)
 			found = true

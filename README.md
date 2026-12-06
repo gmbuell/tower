@@ -12,7 +12,7 @@ Claude Code / Codex ──hooks──▶ tower hook <agent> ──▶ state dir 
                                       └──────────── git sweep ◀─────────────┘
 ```
 
-- **Session records:** each agent session gets one JSON file in `sessions/`, holding its repo, worktree, intent, process ID and last prompt time. A subagent working in a different worktree gets its own record under the same session ID.
+- **Session records:** each agent session gets one JSON file in `sessions/`, holding its repo, worktree, start directory, intent, process ID and last prompt time. A subagent working in a different worktree gets its own record under the same session ID.
 - **Liveness:** a session is live while its agent process exists, checked by PID plus process start time, read from `/proc` on Linux and from `ps` on macOS. If no process was found, it counts as live until 12 hours of quiet. Subagents live and end with their coordinator.
 - **Changed files:** per worktree, this is uncommitted and untracked files, plus everything committed since it branched from the main checkout's HEAD. Git runs with `GIT_OPTIONAL_LOCKS=0` so it never contends with an agent's own git commands.
 - **Overlap:** two worktrees overlap when their changed-file lists intersect. A session's own worktree and its subagents' worktrees are one family and are never compared with each other.
@@ -30,7 +30,7 @@ Claude Code / Codex ──hooks──▶ tower hook <agent> ──▶ state dir 
 | Set intent | `tower intent "<one line>"` (inside an agent session) | Sets the session's one-line intent, cut at 140 characters. Needs `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` in the environment. |
 | Register a subagent worktree | The same `tower intent` command, run from a different worktree than the session's | Creates a subagent record for that worktree under the session. |
 | Finish work | `tower done "<one line>" [--next "<one line>"]` (inside an agent session, from the worktree the work was in) | Records what the work achieved, with the pull request link if there is one, cut at 280 characters, and takes it off the board. `--next` adds what still needs doing, cut at 140 characters. Fails if the session has no record in that worktree. |
-| Log | `tower log` | Lists every `tower done` note with its time, repo, branch and agent, oldest first. Above each note are the goals the agent stated with `tower intent` since its previous note; an intent taken from a prompt is left out. Below it is the next step, if one was given. |
+| Log | `tower log` | Lists every `tower done` note with its time, repo, branch and agent, oldest first. Above each note are the goals the agent stated with `tower intent` since its previous note; an intent taken from a prompt is left out. Below it is the next step, if one was given, and the command that resumes the session: `cd <start directory> && claude --resume <session ID>`, or `codex resume <session ID>` for Codex. Notes recorded before tower kept the start directory have no such line. |
 | Install hooks | `tower install` | Adds hooks to `~/.claude/settings.json` and `~/.codex/hooks.json`, keeps other entries, and writes a timestamped backup. Codex needs `/hooks` approval afterwards. |
 | Uninstall hooks | `tower uninstall` | Removes only tower's hook entries. |
 | Usage text | Any unknown command | Prints the command list and exits with status 2. |
@@ -46,4 +46,4 @@ These run through `tower hook claude|codex` once hooks are installed. A hook nev
 | `SubagentStart` | Tells the subagent it can register its own worktree with `tower intent` and report its outcome with `tower done`. |
 | `SessionEnd` | Marks the session and its subagents as ended. |
 
-**Event history:** every start, intent, warn, clear, done and end is appended to `events/<year>-<month>.jsonl` with branch, HEAD, changed-file count and overlap details. `tower log` reads the done events; for the rest, open the files directly.
+**Event history:** every start, intent, warn, clear, done and end is appended to `events/<year>-<month>.jsonl` with the session's start directory, branch, HEAD, changed-file count and overlap details. `tower log` reads the done events; for the rest, open the files directly.
