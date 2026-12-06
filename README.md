@@ -29,8 +29,8 @@ Claude Code / Codex ──hooks──▶ tower hook <agent> ──▶ state dir 
 | Overlap check | `tower check` (from inside a worktree) | Prints the full list of files this worktree's family shares with other worktrees, plus other live sessions in the same working tree. |
 | Set intent | `tower intent "<one line>"` (inside an agent session) | Sets the session's one-line intent, cut at 140 characters. Needs `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` in the environment. |
 | Register a subagent worktree | The same `tower intent` command, run from a different worktree than the session's | Creates a subagent record for that worktree under the session. |
-| Finish work | `tower done "<one line>"` (inside an agent session, from the worktree the work was in) | Records what the work achieved, with the pull request link if there is one, cut at 280 characters, and takes it off the board. Fails if the session has no record in that worktree. |
-| Log | `tower log` | Lists every `tower done` note with its time, repo, branch, agent and goal, oldest first. |
+| Finish work | `tower done "<one line>" [--next "<one line>"]` (inside an agent session, from the worktree the work was in) | Records what the work achieved, with the pull request link if there is one, cut at 280 characters, and takes it off the board. `--next` adds what still needs doing, cut at 140 characters. Fails if the session has no record in that worktree. |
+| Log | `tower log` | Lists every `tower done` note with its time, repo, branch and agent, oldest first. Above each note are the goals the agent stated with `tower intent` since its previous note; an intent taken from a prompt is left out. Below it is the next step, if one was given. |
 | Install hooks | `tower install` | Adds hooks to `~/.claude/settings.json` and `~/.codex/hooks.json`, keeps other entries, and writes a timestamped backup. Codex needs `/hooks` approval afterwards. |
 | Uninstall hooks | `tower uninstall` | Removes only tower's hook entries. |
 | Usage text | Any unknown command | Prints the command list and exits with status 2. |

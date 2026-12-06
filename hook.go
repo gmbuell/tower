@@ -16,6 +16,7 @@ const (
 	hookBudget  = 2 * time.Second
 	intentRunes = 140
 	doneRunes   = 280
+	nextRunes   = 140
 	warnFiles   = 5
 )
 
@@ -161,7 +162,7 @@ func hookStart(ctx context.Context, st *Store, agent string, input hookInput) (s
 	var b strings.Builder
 	b.WriteString("tower tracks which agent sessions are working in this repository and warns when two worktrees change the same files.\n" +
 		"Run `tower intent \"<one line>\"` once you understand the task, `tower check` to see overlapping changes, and `tower board` for everything in flight.\n" +
-		"When the work is finished, run `tower done \"<one line: what was accomplished>\"`. If it produced a pull request, include the link.\n")
+		"When the work is finished, run `tower done \"<one line: what was accomplished>\"`. If it produced a pull request, include the link. If something still needs doing, add `--next \"<one line>\"`.\n")
 	all := st.all()
 	live := liveSet(all)
 	header := false
@@ -337,11 +338,25 @@ func logAt(st *Store, e *Event) {
 	st.record(e)
 }
 
-// cmdDone marks the session's work in this worktree as finished and records what it achieved.
-func cmdDone(st *Store, out io.Writer, cwd, text string) error {
+// cmdDone marks the session's work in this worktree as finished and records what it achieved,
+// with what still needs doing next when the agent says so.
+// splitNext divides `tower done` arguments into the note and whatever follows --next.
+func splitNext(args []string) (note, next string) {
+	for i, arg := range args {
+		if value, ok := strings.CutPrefix(arg, "--next="); ok {
+			return strings.Join(args[:i], " "), strings.Join(append([]string{value}, args[i+1:]...), " ")
+		}
+		if arg == "--next" {
+			return strings.Join(args[:i], " "), strings.Join(args[i+1:], " ")
+		}
+	}
+	return strings.Join(args, " "), ""
+}
+
+func cmdDone(st *Store, out io.Writer, cwd, text, next string) error {
 	note := cleanTo(text, doneRunes)
 	if note == "" {
-		return errors.New(`usage: tower done "<one line: what was accomplished>"`)
+		return errors.New(`usage: tower done "<one line: what was accomplished>" [--next "<one line: what still needs doing>"]`)
 	}
 	id, _ := sessionFromEnv()
 	if id == "" {
@@ -365,7 +380,7 @@ func cmdDone(st *Store, out io.Writer, cwd, text string) error {
 		return err
 	}
 	e := newEvent("done", r)
-	e.Note = note
+	e.Note, e.Next = note, cleanTo(next, nextRunes)
 	logAt(st, e)
 	fmt.Fprintln(out, "tower: recorded")
 	return nil

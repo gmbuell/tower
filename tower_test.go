@@ -271,7 +271,7 @@ func begin(t *testing.T, st *Store, id, cwd, intent string) string {
 
 func done(t *testing.T, st *Store, cwd, note string) {
 	t.Helper()
-	if err := cmdDone(st, io.Discard, cwd, note); err != nil {
+	if err := cmdDone(st, io.Discard, cwd, note, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -346,7 +346,7 @@ func TestLogListsFinishedWork(t *testing.T) {
 	}
 	done(t, st, root, "Fixed the parser; PR https://example.com/pull/41")
 	done(t, st, wt1, "Lexer built on branch one")
-	if err := cmdDone(st, io.Discard, wt2, "nothing here"); err == nil {
+	if err := cmdDone(st, io.Discard, wt2, "nothing here", ""); err == nil {
 		t.Fatal("done in a worktree where the session has no record should fail")
 	}
 	log.Reset()
@@ -376,5 +376,74 @@ func TestTextLimits(t *testing.T) {
 	r := st.top("S")
 	if i, d := utf8.RuneCountInString(r.Intent), utf8.RuneCountInString(r.Done); i != 140 || d != 280 {
 		t.Fatalf("want an intent of 140 characters and a note of 280, got %d and %d", i, d)
+	}
+}
+
+func TestLogShowsOnlyGoalsTheAgentStated(t *testing.T) {
+	st, root, _, _ := setup(t)
+	begin(t, st, "S", root, "fix the parser bug")
+	done(t, st, root, "Fixed the parser")
+	// Two prompts arrive before the next done; the first one is not what the work answers.
+	hook(st, "UserPromptSubmit", "S", root, "why is the board stale?")
+	hook(st, "UserPromptSubmit", "S", root, "push to main")
+	done(t, st, root, "Pushed main")
+	var log bytes.Buffer
+	if err := cmdLog(st, &log); err != nil {
+		t.Fatal(err)
+	}
+	text := log.String()
+	if !strings.Contains(text, "goal  fix the parser bug\n  done  Fixed the parser\n") {
+		t.Fatalf("a goal the agent stated should be shown with its note:\n%s", text)
+	}
+	if strings.Count(text, "goal  ") != 1 || strings.Contains(text, "why is the board stale?") || !strings.Contains(text, "done  Pushed main\n") {
+		t.Fatalf("a note should not be paired with a goal guessed from a prompt:\n%s", text)
+	}
+}
+
+func TestLogListsEveryStatedGoalBeforeANote(t *testing.T) {
+	st, root, _, _ := setup(t)
+	begin(t, st, "S", root, "review the parser")
+	for _, goal := range []string{"fix the parser bug", "fix the parser bug", "add parser tests"} {
+		if err := cmdIntent(st, io.Discard, root, goal); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cmdDone(st, io.Discard, root, "Tests added", "Review the pull request"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdIntent(st, io.Discard, root, "tune the lexer"); err != nil {
+		t.Fatal(err)
+	}
+	done(t, st, root, "Lexer tuned")
+	var log bytes.Buffer
+	if err := cmdLog(st, &log); err != nil {
+		t.Fatal(err)
+	}
+	text := log.String()
+	first := "  goal  review the parser\n  goal  fix the parser bug\n  goal  add parser tests\n  done  Tests added\n  next  Review the pull request\n"
+	second := "  goal  tune the lexer\n  done  Lexer tuned\n"
+	if !strings.Contains(text, first) || !strings.HasSuffix(text, second) || strings.Count(text, "goal  ") != 4 || strings.Count(text, "next  ") != 1 {
+		t.Fatalf("each note should follow the goals stated since the previous note, repeats dropped, with its next step:\n%s", text)
+	}
+}
+
+func TestDoneNext(t *testing.T) {
+	for _, c := range []struct{ args, note, next string }{
+		{"Fixed it", "Fixed it", ""},
+		{"Fixed it --next write tests", "Fixed it", "write tests"},
+		{"Fixed it --next=write tests", "Fixed it", "write tests"},
+	} {
+		if note, next := splitNext(strings.Fields(c.args)); note != c.note || next != c.next {
+			t.Fatalf("splitNext(%q) = %q, %q", c.args, note, next)
+		}
+	}
+	st, root, _, _ := setup(t)
+	begin(t, st, "S", root, "fix the parser bug")
+	if err := cmdDone(st, io.Discard, root, "Fixed", strings.Repeat("z", 200)); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	if err := cmdLog(st, &log); err != nil || !strings.Contains(log.String(), "  next  "+strings.Repeat("z", 139)+"…\n") {
+		t.Fatalf("the next step should be cut at 140 characters: %v\n%s", err, log.String())
 	}
 }

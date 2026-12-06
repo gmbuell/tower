@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -26,6 +27,7 @@ type Event struct {
 	Intent     string         `json:"intent,omitempty"`
 	Previous   string         `json:"previousIntent,omitempty"`
 	Note       string         `json:"note,omitempty"`   // done: what the work achieved
+	Next       string         `json:"next,omitempty"`   // done: what still needs doing
 	Reason     string         `json:"reason,omitempty"` // start source, end reason, or how the intent was set
 	Model      string         `json:"model,omitempty"`
 	Transcript string         `json:"transcript,omitempty"`
@@ -97,6 +99,9 @@ func cmdLog(st *Store, out io.Writer) error {
 	// Files are monthly and Glob sorts, so this reads in time order.
 	files, _ := filepath.Glob(filepath.Join(st.dir, "events", "*.jsonl"))
 	found := false
+	// Each note follows the goals the agent stated with `tower intent` since its previous note.
+	// An intent taken from a prompt is left out: it may be a prompt the work never answered.
+	goals := map[string][]string{}
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -104,15 +109,30 @@ func cmdLog(st *Store, out io.Writer) error {
 		}
 		for line := range bytes.Lines(data) {
 			var e Event
-			if json.Unmarshal(line, &e) != nil || e.Kind != "done" {
+			if json.Unmarshal(line, &e) != nil {
 				continue
 			}
-			who := e.Agent
+			key, who := e.ID, e.Agent
 			if e.Sub {
+				key += "\x00" + e.Worktree
 				who += " subagent"
 			}
-			fmt.Fprintf(out, "%s  %s [%s]  %s\n  goal  %s\n  done  %s\n", e.Time.Local().Format("2006-01-02 15:04"),
-				filepath.Base(mainDir(e.Repo)), cmp.Or(e.Branch, "?"), who, e.Intent, e.Note)
+			if e.Kind == "intent" && e.Reason == "command" && !slices.Contains(goals[key], e.Intent) {
+				goals[key] = append(goals[key], e.Intent)
+			}
+			if e.Kind != "done" {
+				continue
+			}
+			fmt.Fprintf(out, "%s  %s [%s]  %s\n", e.Time.Local().Format("2006-01-02 15:04"),
+				filepath.Base(mainDir(e.Repo)), cmp.Or(e.Branch, "?"), who)
+			for _, goal := range goals[key] {
+				fmt.Fprintf(out, "  goal  %s\n", goal)
+			}
+			fmt.Fprintf(out, "  done  %s\n", e.Note)
+			if e.Next != "" {
+				fmt.Fprintf(out, "  next  %s\n", e.Next)
+			}
+			delete(goals, key)
 			found = true
 		}
 	}
