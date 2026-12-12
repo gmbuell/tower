@@ -142,7 +142,7 @@ func upsert(ctx context.Context, st *Store, agent, id, cwd string) (*Record, err
 		r = &Record{ID: id, Started: time.Now()}
 	}
 	r.Agent, r.Repo, r.Worktree, r.Ended = agent, repo, worktree, false
-	if r.PID == 0 || procStart(r.PID) != r.PIDStart {
+	if !held(r) {
 		r.PID = agentPID(agent)
 		r.PIDStart = procStart(r.PID)
 	}

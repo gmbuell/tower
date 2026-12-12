@@ -483,3 +483,68 @@ func TestDoneNext(t *testing.T) {
 		t.Fatalf("the next step should be cut at 140 characters: %v\n%s", err, log.String())
 	}
 }
+
+// codexStart starts Codex thread id in cwd. Codex keeps a loaded thread's transcript open,
+// and the test process stands in for Codex, so the returned file is what marks the thread as loaded.
+func codexStart(t *testing.T, st *Store, id, cwd string) *os.File {
+	t.Helper()
+	transcript, err := os.Create(filepath.Join(t.TempDir(), "rollout-"+id+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { transcript.Close() })
+	input, _ := json.Marshal(map[string]string{"hook_event_name": "SessionStart", "session_id": id,
+		"cwd": cwd, "transcript_path": transcript.Name()})
+	runHook(st, "codex", bytes.NewReader(input), io.Discard)
+	return transcript
+}
+
+// Codex runs every thread in one long-lived process, so that process outliving a thread must not keep it live.
+func TestCodexThreadsShareOneProcess(t *testing.T) {
+	st, root, wt1, wt2 := setup(t)
+	codexStart(t, st, "0199-open", root)
+	codexStart(t, st, "0199-shut", wt1).Close()
+	// A thread that keeps no transcript has no files to let go of, so only its process can say.
+	runHook(st, "codex", strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"0199-bare","cwd":"`+wt2+`"}`), io.Discard)
+	if st.top("0199-open").PID != os.Getpid() || st.top("0199-shut").PID != os.Getpid() {
+		t.Fatal("both threads should be recorded under the one process")
+	}
+	// Another Codex process loads the closed thread: the record follows it there.
+	agentPID = func(string) int { return os.Getppid() }
+	codexStart(t, st, "0199-open", root)
+	runHook(st, "codex", strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"0199-shut","cwd":"`+wt1+`"}`), io.Discard)
+	if st.top("0199-open").PID != os.Getpid() || st.top("0199-shut").PID != os.Getppid() {
+		t.Fatalf("only a thread its process let go of should move: %+v %+v", st.top("0199-open"), st.top("0199-shut"))
+	}
+	rs := state(t, st, root)
+	if len(rs.liveIn(root)) != 1 || len(rs.liveIn(wt1)) != 0 || len(rs.liveIn(wt2)) != 1 {
+		t.Fatalf("want the closed thread dead and the others live, got %d in root, %d in wt1, %d in wt2",
+			len(rs.liveIn(root)), len(rs.liveIn(wt1)), len(rs.liveIn(wt2)))
+	}
+}
+
+// Work that no prompt started, such as a Codex goal, still counts as activity.
+func TestBoardShowsWorkNoPromptStarted(t *testing.T) {
+	st, root, _, _ := setup(t)
+	codexStart(t, st, "0199-goal", root)
+	if board := boardText(t, st); !strings.Contains(board, "active just now") {
+		t.Fatalf("a session writing its transcript is active:\n%s", board)
+	}
+}
+
+// The lsof path is what macOS uses; lsof prints the same fields on Linux, so it is checked here.
+func TestHoldsThreadWithLsof(t *testing.T) {
+	if _, err := exec.LookPath("lsof"); err != nil {
+		t.Skip("lsof is not installed")
+	}
+	st, root, _, _ := setup(t)
+	codexStart(t, st, "0199-open", root)
+	hasProc = false
+	defer func() { hasProc = true }()
+	if !holdsThread(os.Getpid(), "0199-open") || holdsThread(os.Getpid(), "0199-shut") {
+		t.Fatal("holdsThread misreads lsof")
+	}
+	if !holdsThread(1<<30, "0199-shut") {
+		t.Fatal("a process that cannot be listed must not count as having let go")
+	}
+}

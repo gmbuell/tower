@@ -42,6 +42,15 @@ func (r *Record) seen() time.Time {
 	return r.Started
 }
 
+// active is when the session last did anything: its last prompt, or a later write to its transcript.
+// The transcript covers work that no prompt started, such as a Codex goal.
+func (r *Record) active() time.Time {
+	if info, err := os.Stat(r.Transcript); err == nil && info.ModTime().After(r.LastPrompt) {
+		return info.ModTime()
+	}
+	return r.LastPrompt
+}
+
 type Store struct{ dir string }
 
 func openStore() *Store {
@@ -283,6 +292,40 @@ var agentPID = func(agent string) int {
 	return 0
 }
 
+// holdsThread reports whether a process has a file of the Codex thread open. Codex runs every thread
+// in one app-server process, which keeps a thread's writer lock and transcript, both named with the
+// thread ID, open for as long as the thread is loaded. When the process's files cannot be listed
+// the answer is yes, so a session is never dropped on a guess.
+// The files are only read about, never locked: probing the lock itself could make Codex fail to take it.
+func holdsThread(pid int, id string) bool {
+	if !hasProc {
+		// shortcut: one lsof run per Codex session; list every process once per command if that gets slow.
+		out, err := exec.Command("lsof", "-p", strconv.Itoa(pid), "-Fn").Output()
+		return err != nil || strings.Contains(string(out), id)
+	}
+	dir := fmt.Sprintf("/proc/%d/fd", pid)
+	fds, err := os.ReadDir(dir)
+	if err != nil {
+		return true
+	}
+	for _, fd := range fds {
+		if target, _ := os.Readlink(filepath.Join(dir, fd.Name())); strings.Contains(target, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// held reports whether the record's process exists and still runs this session.
+func held(r *Record) bool {
+	if r.PID <= 0 || r.PIDStart == 0 || procStart(r.PID) != r.PIDStart {
+		return false
+	}
+	// shortcut: a Codex thread with no transcript (one no hook reported, or an ephemeral one) may keep
+	// no files, so it still lives as long as its process; find its files another way if those linger.
+	return r.Agent != "codex" || r.Transcript == "" || holdsThread(r.PID, r.ID)
+}
+
 const noPIDTimeout = 12 * time.Hour
 
 func alive(r *Record) bool {
@@ -290,7 +333,7 @@ func alive(r *Record) bool {
 		return false
 	}
 	if r.PID > 0 {
-		return r.PIDStart != 0 && procStart(r.PID) == r.PIDStart
+		return held(r)
 	}
 	// shortcut: no process found for this agent, so fall back to a quiet-period timeout.
 	return time.Since(r.seen()) < noPIDTimeout
