@@ -183,7 +183,7 @@ func hookStart(ctx context.Context, st *Store, agent string, input hookInput) (s
 		if other.Worktree == r.Worktree {
 			same = " (in this same working tree)"
 		}
-		fmt.Fprintf(&b, "- %s, %s: %q%s\n", wtName(r.Repo, other.Worktree), other.Agent, other.Intent, same)
+		fmt.Fprintf(&b, "- %s, %s: %s%s\n", wtName(r.Repo, other.Worktree), other.Agent, quoted(other.goal(), other.Stale), same)
 	}
 	return b.String(), nil
 }
@@ -196,15 +196,22 @@ func hookPrompt(ctx context.Context, st *Store, agent string, input hookInput) (
 	r.LastPrompt = time.Now()
 	input.note(r)
 	first := false
-	if r.Intent == "" || r.Done != "" {
-		// A prompt after `tower done` starts new work, so its first line names the new intent.
+	if r.Intent == "" || (r.Done != "" && r.Guessed) {
 		if text := promptIntent(input.Prompt); text != "" {
-			r.Intent, first = text, true
+			r.Intent, r.Guessed, first = text, true, true
 		}
-		r.Done = ""
+	} else if r.Done != "" {
+		// The prompt may be as little as "yes", so the stated intent stays until the agent replaces it.
+		r.Stale = true
 	}
+	r.Done = ""
 	if err := st.save(r); err != nil {
 		return "", err
+	}
+	remind := ""
+	if r.Intent == "" || r.Guessed || r.Stale {
+		remind = "tower: the board does not know what this session is working on now. " +
+			"Unless this is a quick question, run `tower intent \"<one line>\"` once you understand the task.\n"
 	}
 	rs, err := loadRepo(ctx, st, r.Repo, st.all())
 	if first {
@@ -216,10 +223,10 @@ func hookPrompt(ctx context.Context, st *Store, agent string, input hookInput) (
 		st.record(intent)
 	}
 	if err != nil {
-		return "", err
+		return remind, err
 	}
 	if ctx.Err() != nil || rs.failed() {
-		return "", errors.New("overlap sweep exceeded its time budget")
+		return remind, errors.New("overlap sweep exceeded its time budget")
 	}
 	ovs, sameTree := rs.overlapsFor(r.ID, r.Worktree)
 	told := ""
@@ -227,18 +234,18 @@ func hookPrompt(ctx context.Context, st *Store, agent string, input hookInput) (
 		told = overlapKey(ovs, sameTree)
 	}
 	if told == r.Told {
-		return "", nil
+		return remind, nil
 	}
 	r.Told = told
 	if err := st.save(r); err != nil {
-		return "", err
+		return remind, err
 	}
 	if told == "" {
 		st.record(newEvent("clear", r).at(rs.Worktrees))
-		return "", nil
+		return remind, nil
 	}
 	st.record(newEvent("warn", r).at(rs.Worktrees).overlaps(rs, ovs, sameTree))
-	return "tower: other work in this repository overlaps with yours.\n" +
+	return remind + "tower: other work in this repository overlaps with yours.\n" +
 		rs.describe(r.Worktree, ovs, sameTree, warnFiles) +
 		"This is advisory. Run `tower check` for the full list.", nil
 }
@@ -271,7 +278,7 @@ func sessionFromEnv() (id, agent string) {
 // cmdIntent sets the session's intent, or registers a subagent when run from another worktree.
 func cmdIntent(st *Store, out io.Writer, cwd, text string) error {
 	text = clean(text)
-	if text == "" {
+	if text == "" || strings.HasPrefix(text, "-") {
 		return errors.New(`usage: tower intent "<one line describing the work>"`)
 	}
 	id, agent := sessionFromEnv()
@@ -294,7 +301,7 @@ func cmdIntent(st *Store, out io.Writer, cwd, text string) error {
 		// An existing record is left alone apart from its intent: inside Codex's sandbox the
 		// agent process is invisible, and refreshing the record would lose its process ID.
 		previous := top.Intent
-		top.Intent, top.Done = text, ""
+		top.Intent, top.Guessed, top.Stale, top.Done = text, false, false, ""
 		if err := st.save(top); err != nil {
 			return err
 		}
@@ -360,7 +367,7 @@ func splitNext(args []string) (note, next string) {
 
 func cmdDone(st *Store, out io.Writer, cwd, text, next string) error {
 	note := cleanTo(text, doneRunes)
-	if note == "" {
+	if note == "" || strings.HasPrefix(note, "-") {
 		return errors.New(`usage: tower done "<one line: what was accomplished>" [--next "<one line: what still needs doing>"]`)
 	}
 	id, _ := sessionFromEnv()

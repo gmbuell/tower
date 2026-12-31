@@ -135,7 +135,7 @@ func TestSubagentFamilyAndWarnings(t *testing.T) {
 	write(t, filepath.Join(root, "a.txt"), "coordinator\n")
 	write(t, filepath.Join(wt1, "a.txt"), "subagent\n")
 	write(t, filepath.Join(wt1, "b.txt"), "subagent\n")
-	if out := hook(st, "UserPromptSubmit", "S", root, "<task-notification>\nrefactor the lexer\nmore detail"); out != "" {
+	if out := hook(st, "UserPromptSubmit", "S", root, "<task-notification>\nrefactor the lexer\nmore detail"); strings.Contains(out, "overlaps") {
 		t.Fatalf("no warning expected inside a family, got %q", out)
 	}
 	if got := st.top("S").Intent; got != "refactor the lexer" {
@@ -146,11 +146,11 @@ func TestSubagentFamilyAndWarnings(t *testing.T) {
 	if !strings.Contains(out1, "wt2") || !strings.Contains(out1, "b.txt") || !strings.Contains(out1, "subagent worktree") {
 		t.Fatalf("coordinator should hear about its subagent's overlap with an outsider, got %q", out1)
 	}
-	if out := hook(st, "UserPromptSubmit", "S", root, "again"); out != "" {
+	if out := hook(st, "UserPromptSubmit", "S", root, "again"); strings.Contains(out, "overlaps") {
 		t.Fatalf("unchanged overlaps should not warn twice, got %q", out)
 	}
 	hook(st, "SessionStart", "U", wt2, "")
-	if out := hook(st, "UserPromptSubmit", "S", root, "and again"); out != "" {
+	if out := hook(st, "UserPromptSubmit", "S", root, "and again"); strings.Contains(out, "overlaps") {
 		t.Fatalf("a new label on the same overlap should not warn again, got %q", out)
 	}
 	if out := hook(st, "SessionStart", "T", root, ""); !strings.Contains(out, "same working tree") {
@@ -316,9 +316,9 @@ func TestNewWorkAfterDoneShowsAgain(t *testing.T) {
 	st, root, _, _ := setup(t)
 	begin(t, st, "S", root, "fix the parser bug")
 	done(t, st, root, "Fixed the parser")
-	hook(st, "UserPromptSubmit", "S", root, "now add tests")
-	if r := st.top("S"); r.Done != "" || r.Intent != "now add tests" {
-		t.Fatalf("a prompt after done should start new work named by the prompt, got %+v", r)
+	hook(st, "UserPromptSubmit", "S", root, "yes")
+	if b := boardText(t, st); !strings.Contains(b, `last: "fix the parser bug"`) || strings.Contains(b, "yes") {
+		t.Fatalf("a prompt after done should reopen the session under its old intent, marked as such:\n%s", b)
 	}
 	done(t, st, root, "Tests added")
 	if err := cmdIntent(st, io.Discard, root, "tune the lexer"); err != nil {
@@ -327,8 +327,108 @@ func TestNewWorkAfterDoneShowsAgain(t *testing.T) {
 	if r := st.top("S"); r.Done != "" {
 		t.Fatalf("a new intent should reopen the session, got %+v", r)
 	}
-	if b := boardText(t, st); !strings.Contains(b, "tune the lexer") {
+	if b := boardText(t, st); !strings.Contains(b, `"tune the lexer"`) || strings.Contains(b, "last:") {
 		t.Fatalf("new work should be back on the board:\n%s", b)
+	}
+}
+
+func TestTitleStandsInForAnUnstatedIntent(t *testing.T) {
+	st, root, _, _ := setup(t)
+	transcript := filepath.Join(t.TempDir(), "S.jsonl")
+	prompt := func(text string) {
+		input, _ := json.Marshal(map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "S",
+			"cwd": root, "prompt": text, "transcript_path": transcript})
+		runHook(st, "claude", bytes.NewReader(input), io.Discard)
+	}
+	shows := func(want string) {
+		t.Helper()
+		if b := boardText(t, st); !strings.Contains(b, "claude  "+want) {
+			t.Fatalf("the board should show %s:\n%s", want, b)
+		}
+	}
+	prompt("why is it slow?")
+	shows(`"why is it slow?"`)
+	// A message that quotes a title entry is not one.
+	quoted := `{"type":"user","message":{"content":"{\"type\":\"ai-title\"}"},"aiTitle":"wrong"}` + "\n"
+	write(t, transcript, quoted)
+	shows(`"why is it slow?"`)
+	write(t, transcript, quoted+"not json \"ai-title\"\n"+`{"type":"ai-title","aiTitle":"Parser speed"}`+"\n")
+	shows(`"Parser speed"`)
+	if told := hook(st, "SessionStart", "T", root, ""); !strings.Contains(told, "Parser speed") {
+		t.Fatalf("other sessions should see the title too, got %q", told)
+	}
+	hook(st, "SessionEnd", "T", root, "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "S")
+	if err := cmdIntent(st, io.Discard, root, "make the parser fast"); err != nil {
+		t.Fatal(err)
+	}
+	shows(`"make the parser fast"`)
+	done(t, st, root, "Made it fast")
+	prompt("yes")
+	shows(`last: "make the parser fast"`)
+}
+
+func TestPromptAsksForAMissingIntent(t *testing.T) {
+	st, root, _, wt2 := setup(t)
+	asks := func(prompt string) bool {
+		return strings.Contains(hook(st, "UserPromptSubmit", "S", root, prompt), "tower intent")
+	}
+	hook(st, "SessionStart", "S", root, "")
+	if !asks("fix the parser") || !asks("go on") {
+		t.Fatal("each prompt should ask for an intent until the agent states one")
+	}
+	begin(t, st, "S", root, "fix the parser bug")
+	if asks("go on") {
+		t.Fatal("a stated intent should end the reminders")
+	}
+	done(t, st, root, "Fixed the parser")
+	// The reminder and an overlap warning can fall on the same prompt.
+	write(t, filepath.Join(root, "a.txt"), "one\n")
+	write(t, filepath.Join(wt2, "a.txt"), "two\n")
+	if out := hook(st, "UserPromptSubmit", "S", root, "yes"); !strings.Contains(out, "tower intent") || !strings.Contains(out, "overlaps") {
+		t.Fatalf("want the reminder and the warning, got %q", out)
+	}
+	if !asks("push it") {
+		t.Fatal("an intent left from finished work should be asked about until it is replaced")
+	}
+}
+
+func TestHelpDoesNothingElse(t *testing.T) {
+	st, root, _, _ := setup(t)
+	begin(t, st, "S", root, "fix the parser bug")
+	// Were --help ignored, install would write to these.
+	config := t.TempDir()
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
+		t.Setenv(key, config)
+	}
+	t.Setenv("TOWER_STATE_DIR", st.dir)
+	t.Chdir(root)
+	args, stdout := os.Args, os.Stdout
+	defer func() { os.Args, os.Stdout = args, stdout }()
+	for _, line := range []string{"--help", "-h", "board --help", "check -h", "intent --help", "intent -h",
+		"done --help", "done Fixed --next --help", "log --help", "install --help", "uninstall -h"} {
+		out, err := os.Create(filepath.Join(t.TempDir(), "out"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Args, os.Stdout = append([]string{"tower"}, strings.Fields(line)...), out
+		main()
+		out.Close()
+		if text, _ := os.ReadFile(out.Name()); string(text) != usage {
+			t.Errorf("tower %s should print only the usage text, got %q", line, text)
+		}
+	}
+	if r := st.top("S"); r.Intent != "fix the parser bug" || r.Done != "" {
+		t.Errorf("asking for help changed the session: %+v", r)
+	}
+	if files, _ := os.ReadDir(config); len(files) > 0 {
+		t.Errorf("asking for help installed hooks: %v", files)
+	}
+	if err := cmdIntent(st, io.Discard, root, "--text fix it"); err == nil {
+		t.Error("an unknown flag should not become the intent")
+	}
+	if err := cmdDone(st, io.Discard, root, "--note fixed it", ""); err == nil {
+		t.Error("an unknown flag should not become the note")
 	}
 }
 

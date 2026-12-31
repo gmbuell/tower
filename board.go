@@ -19,6 +19,7 @@ type boardSession struct {
 	Agent      string    `json:"agent"`
 	Subagent   bool      `json:"subagent"`
 	Intent     string    `json:"intent"`
+	Stale      bool      `json:"staleIntent,omitempty"`
 	Started    time.Time `json:"started"`
 	LastPrompt time.Time `json:"lastPrompt"`
 	LastActive time.Time `json:"lastActive"`
@@ -107,7 +108,7 @@ func boardFor(rs *RepoState) boardRepo {
 		}
 		entry := boardWorktree{Name: wtName(rs.Repo, w.Path), Path: w.Path, Branch: w.Branch, Changed: len(w.Changed), Sessions: []boardSession{}}
 		for _, r := range live {
-			entry.Sessions = append(entry.Sessions, boardSession{r.ID, r.Agent, r.Sub, r.Intent, r.Started, r.LastPrompt, r.active()})
+			entry.Sessions = append(entry.Sessions, boardSession{r.ID, r.Agent, r.Sub, r.goal(), r.Stale, r.Started, r.LastPrompt, r.active()})
 		}
 		if len(live) == 0 {
 			entry.LastIntent = rs.lastIntent(w.Path)
@@ -197,7 +198,7 @@ func cmdBoard(st *Store, out io.Writer, asJSON bool) error {
 			if p.s.Subagent {
 				kind += " subagent"
 			}
-			line("  ", p.w, fmt.Sprintf("%s  %q  · %s", kind, p.s.Intent, age(p.s.LastActive)))
+			line("  ", p.w, fmt.Sprintf("%s  %s  · %s", kind, quoted(p.s.Intent, p.s.Stale), age(p.s.LastActive)))
 			if p.s.Subagent {
 				continue
 			}

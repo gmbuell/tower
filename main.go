@@ -25,6 +25,10 @@ const usage = `tower: a board of local agent sessions, with overlap warnings bet
 
 func main() {
 	args := os.Args[1:]
+	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+		fmt.Print(usage)
+		return
+	}
 	command := "board"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		command, args = args[0], args[1:]

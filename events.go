@@ -74,7 +74,7 @@ func (e *Event) overlaps(rs *RepoState, ovs []Overlap, sameTree []*Record) *Even
 			row.Files = row.Files[:eventFiles]
 		}
 		if live := rs.liveIn(o.Other.Path); len(live) > 0 {
-			row.OtherLive, row.OtherIntent = true, live[0].Intent
+			row.OtherLive, row.OtherIntent = true, live[0].goal()
 		} else {
 			row.OtherIntent = rs.lastIntent(o.Other.Path)
 		}

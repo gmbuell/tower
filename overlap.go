@@ -85,7 +85,7 @@ func (rs *RepoState) liveIn(path string) []*Record {
 // label says who is behind a worktree: a live session, a remembered intent, or nobody.
 func (rs *RepoState) label(path string) string {
 	if live := rs.liveIn(path); len(live) > 0 {
-		text := fmt.Sprintf("%s session: %q", live[0].Agent, live[0].Intent)
+		text := fmt.Sprintf("%s session: %s", live[0].Agent, quoted(live[0].goal(), live[0].Stale))
 		if len(live) > 1 {
 			text += fmt.Sprintf(" and %d more", len(live)-1)
 		}
@@ -100,7 +100,7 @@ func (rs *RepoState) label(path string) string {
 // lastIntent is the remembered intent of a worktree nobody is working in now.
 func (rs *RepoState) lastIntent(path string) string {
 	if r := rs.Idle[path]; r != nil {
-		return r.Intent
+		return r.goal()
 	}
 	return ""
 }
@@ -214,7 +214,7 @@ func (rs *RepoState) describe(home string, ovs []Overlap, sameTree []*Record, li
 			wtName(rs.Repo, o.Other.Path), o.Other.Branch, rs.label(o.Other.Path), mine, fileList(o.Files, limit))
 	}
 	for _, r := range sameTree {
-		fmt.Fprintf(&b, "- another live %s session is working in this same working tree: %q\n", r.Agent, r.Intent)
+		fmt.Fprintf(&b, "- another live %s session is working in this same working tree: %s\n", r.Agent, quoted(r.goal(), r.Stale))
 	}
 	return b.String()
 }

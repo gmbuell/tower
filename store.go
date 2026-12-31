@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +25,8 @@ type Record struct {
 	Repo       string    `json:"repo"`
 	Worktree   string    `json:"worktree"`
 	Intent     string    `json:"intent"`
+	Guessed    bool      `json:"guessed,omitempty"` // Intent is a prompt, not something the agent stated
+	Stale      bool      `json:"stale,omitempty"`   // Intent is from work marked done, and a prompt came since
 	Started    time.Time `json:"started"`
 	LastPrompt time.Time `json:"lastPrompt"`
 	PID        int       `json:"pid,omitempty"`
@@ -49,6 +53,49 @@ func (r *Record) active() time.Time {
 		return info.ModTime()
 	}
 	return r.LastPrompt
+}
+
+// goal says what the session is doing: the intent its agent stated, else the title
+// Claude Code gave the session, else the prompt the intent was guessed from.
+func (r *Record) goal() string {
+	if r.Intent == "" || r.Guessed {
+		if title := sessionTitle(r.Transcript); title != "" {
+			return title
+		}
+	}
+	return r.Intent
+}
+
+// quoted renders a goal, marking one left from finished work so nobody takes it for the current one.
+func quoted(goal string, stale bool) string {
+	if stale {
+		return fmt.Sprintf("last: %q", goal)
+	}
+	return fmt.Sprintf("%q", goal)
+}
+
+// sessionTitle is the title Claude Code writes into a transcript, or "" when there is none.
+// It is written soon after the first prompt, repeated often and never changed, so the first one will do.
+// shortcut: only the first 4 MB are searched; raise it if titles go missing after a very long first message.
+func sessionTitle(transcript string) string {
+	f, err := os.Open(transcript)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	lines := bufio.NewReader(io.LimitReader(f, 4<<20))
+	for {
+		line, err := lines.ReadBytes('\n')
+		if bytes.Contains(line, []byte(`"ai-title"`)) {
+			var entry struct{ Type, AITitle string }
+			if json.Unmarshal(line, &entry) == nil && entry.Type == "ai-title" {
+				return clean(entry.AITitle)
+			}
+		}
+		if err != nil {
+			return ""
+		}
+	}
 }
 
 type Store struct{ dir string }
