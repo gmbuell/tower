@@ -43,6 +43,7 @@ type boardOverlap struct {
 type boardRepo struct {
 	Name      string          `json:"name"`
 	Path      string          `json:"path"`
+	Remotes   []string        `json:"remotes,omitempty"`
 	Worktrees []boardWorktree `json:"worktrees"`
 	Overlaps  []boardOverlap  `json:"overlaps"`
 }
@@ -78,6 +79,7 @@ func buildBoard(st *Store) []boardRepo {
 				return
 			}
 			if row := boardFor(rs); len(row.Worktrees) > 0 {
+				row.Remotes = remotes(ctx, repo)
 				mu.Lock()
 				board = append(board, row)
 				mu.Unlock()
@@ -152,20 +154,69 @@ func age(t time.Time) string {
 	return fmt.Sprintf("active %dd ago", int(d.Hours()/24))
 }
 
-func cmdBoard(st *Store, out io.Writer, asJSON bool) error {
+// cmdBoard shows this machine's board and, unless local, every other machine's.
+func cmdBoard(st *Store, out io.Writer, asJSON, local bool) error {
+	var others []answer
+	var wg sync.WaitGroup
+	if !local {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), askBudget)
+			defer cancel()
+			others = ask(ctx, "board")
+		})
+	}
 	board := buildBoard(st)
+	wg.Wait()
 	if asJSON {
-		enc := json.NewEncoder(out)
-		enc.SetIndent("", "  ")
 		if board == nil {
 			board = []boardRepo{}
 		}
-		return enc.Encode(map[string]any{"repos": board})
+		return printJSON(out, "repos", board, others)
+	}
+	if len(others) > 0 {
+		sessions, text := 0, ""
+		for _, m := range append([]answer{{Machine: thisMachine(), Repos: board}}, others...) {
+			switch {
+			case m.Error != "":
+				text += m.Machine + ": " + m.Error + "\n"
+			case len(m.Repos) == 0:
+				text += m.Machine + ": nothing in flight\n"
+			default:
+				repos, n := renderRepos(m.Repos)
+				sessions += n
+				text += m.Machine + "\n"
+				for _, line := range strings.Split(repos, "\n") {
+					if line != "" {
+						text += "  " + line + "\n"
+					}
+				}
+			}
+		}
+		fmt.Fprintf(out, "tower · %d live sessions · %d machines\n\n%s", sessions, len(others)+1, text)
+		return nil
 	}
 	if len(board) == 0 {
 		fmt.Fprintln(out, "tower: nothing in flight")
 		return nil
 	}
+	text, sessions := renderRepos(board)
+	fmt.Fprintf(out, "tower · %d live sessions · %d repos\n%s", sessions, len(board), text)
+	return nil
+}
+
+// printJSON prints this machine's part under key, and the other machines' answers when there are any.
+func printJSON(out io.Writer, key string, mine any, others []answer) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	all := map[string]any{key: mine}
+	if len(others) > 0 {
+		all["machines"] = others
+	}
+	return enc.Encode(all)
+}
+
+// renderRepos is the board as text, each repo after a blank line, and how many live sessions it has.
+func renderRepos(board []boardRepo) (string, int) {
 	sessions := 0
 	var b strings.Builder
 	for _, repo := range board {
@@ -222,6 +273,5 @@ func cmdBoard(st *Store, out io.Writer, asJSON bool) error {
 			fmt.Fprintf(&b, "  ! %s and %s both change: %s\n", o.A, o.B, fileList(o.Files, warnFiles))
 		}
 	}
-	fmt.Fprintf(out, "tower · %d live sessions · %d repos\n%s", sessions, len(board), b.String())
-	return nil
+	return b.String(), sessions
 }

@@ -47,6 +47,8 @@ func setup(t *testing.T) (st *Store, root, wt1, wt2 string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The real list of machines must not be read here, or the tests would ask them.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
 	root, wt1, wt2 = filepath.Join(base, "repo"), filepath.Join(base, "wt1"), filepath.Join(base, "wt2")
 	os.Mkdir(root, 0o755)
 	run(t, root, "git", "init", "-q", "-b", "main")
@@ -194,7 +196,7 @@ func TestSubagentFamilyAndWarnings(t *testing.T) {
 		t.Fatalf("unexpected event sequence: %s", kinds)
 	}
 	var board bytes.Buffer
-	if err := cmdBoard(st, &board, false); err != nil || !strings.Contains(board.String(), "build the parser") {
+	if err := cmdBoard(st, &board, false, false); err != nil || !strings.Contains(board.String(), "build the parser") {
 		t.Fatalf("board: %v\n%s", err, board.String())
 	}
 }
@@ -279,7 +281,7 @@ func done(t *testing.T, st *Store, cwd, note string) {
 func boardText(t *testing.T, st *Store) string {
 	t.Helper()
 	var b bytes.Buffer
-	if err := cmdBoard(st, &b, false); err != nil {
+	if err := cmdBoard(st, &b, false, false); err != nil {
 		t.Fatal(err)
 	}
 	return b.String()
@@ -435,7 +437,7 @@ func TestHelpDoesNothingElse(t *testing.T) {
 func TestLogListsFinishedWork(t *testing.T) {
 	st, root, wt1, wt2 := setup(t)
 	var log bytes.Buffer
-	if err := cmdLog(st, &log); err != nil || !strings.Contains(log.String(), "nothing finished yet") {
+	if err := cmdLog(st, &log, false, false); err != nil || !strings.Contains(log.String(), "nothing finished yet") {
 		t.Fatalf("empty log: %v %q", err, log.String())
 	}
 	if told := begin(t, st, "S", root, "fix the parser bug"); !strings.Contains(told, "tower done") {
@@ -450,7 +452,7 @@ func TestLogListsFinishedWork(t *testing.T) {
 		t.Fatal("done in a worktree where the session has no record should fail")
 	}
 	log.Reset()
-	if err := cmdLog(st, &log); err != nil {
+	if err := cmdLog(st, &log, false, false); err != nil {
 		t.Fatal(err)
 	}
 	at := 0
@@ -482,7 +484,7 @@ func TestLogGivesResumeCommand(t *testing.T) {
 	done(t, st, root, "Fixed the parser")
 	done(t, st, wt1, "Lexer built")
 	var log bytes.Buffer
-	if err := cmdLog(st, &log); err != nil {
+	if err := cmdLog(st, &log, false, false); err != nil {
 		t.Fatal(err)
 	}
 	want := "  resume  cd '" + root + `/it'\''s here' && claude --resume S` + "\n"
@@ -497,7 +499,7 @@ func TestLogResumesCodexWithItsOwnCommand(t *testing.T) {
 	t.Setenv("CODEX_THREAD_ID", "T")
 	done(t, st, root, "Docs written")
 	var log bytes.Buffer
-	if err := cmdLog(st, &log); err != nil {
+	if err := cmdLog(st, &log, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if want := "  resume  cd " + root + " && codex resume T\n"; !strings.Contains(log.String(), want) {
@@ -524,7 +526,7 @@ func TestLogShowsOnlyGoalsTheAgentStated(t *testing.T) {
 	hook(st, "UserPromptSubmit", "S", root, "push to main")
 	done(t, st, root, "Pushed main")
 	var log bytes.Buffer
-	if err := cmdLog(st, &log); err != nil {
+	if err := cmdLog(st, &log, false, false); err != nil {
 		t.Fatal(err)
 	}
 	text := log.String()
@@ -552,7 +554,7 @@ func TestLogListsEveryStatedGoalBeforeANote(t *testing.T) {
 	}
 	done(t, st, root, "Lexer tuned")
 	var log bytes.Buffer
-	if err := cmdLog(st, &log); err != nil {
+	if err := cmdLog(st, &log, false, false); err != nil {
 		t.Fatal(err)
 	}
 	text := log.String()
@@ -579,7 +581,7 @@ func TestDoneNext(t *testing.T) {
 		t.Fatal(err)
 	}
 	var log bytes.Buffer
-	if err := cmdLog(st, &log); err != nil || !strings.Contains(log.String(), "  next  "+strings.Repeat("z", 139)+"…\n") {
+	if err := cmdLog(st, &log, false, false); err != nil || !strings.Contains(log.String(), "  next  "+strings.Repeat("z", 139)+"…\n") {
 		t.Fatalf("the next step should be cut at 140 characters: %v\n%s", err, log.String())
 	}
 }

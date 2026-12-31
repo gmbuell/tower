@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -164,9 +165,16 @@ func hookStart(ctx context.Context, st *Store, agent string, input hookInput) (s
 	start := newEvent("start", r)
 	start.Reason = clean(input.Source)
 	st.record(start)
+	mine := remotes(ctx, r.Repo)
+	others := make(chan []answer, 1)
+	go func() { others <- ask(ctx, "board") }()
+	reach := ""
+	if len(machines()) > 0 {
+		reach = " on all machines"
+	}
 	var b strings.Builder
 	b.WriteString("tower tracks which agent sessions are working in this repository and warns when two worktrees change the same files.\n" +
-		"Run `tower intent \"<one line>\"` once you understand the task, `tower check` to see overlapping changes, and `tower board` for everything in flight.\n" +
+		"Run `tower intent \"<one line>\"` once you understand the task, `tower check` to see overlapping changes, and `tower board` for everything in flight" + reach + ".\n" +
 		"When the work is finished, run `tower done \"<one line: what was accomplished>\"`. If it produced a pull request, include the link. If something still needs doing, add `--next \"<one line>\"`.\n")
 	all := st.all()
 	live := liveSet(all)
@@ -184,6 +192,26 @@ func hookStart(ctx context.Context, st *Store, agent string, input hookInput) (s
 			same = " (in this same working tree)"
 		}
 		fmt.Fprintf(&b, "- %s, %s: %s%s\n", wtName(r.Repo, other.Worktree), other.Agent, quoted(other.goal(), other.Stale), same)
+	}
+	header = false
+	for _, m := range <-others {
+		for _, repo := range m.Repos {
+			if !slices.ContainsFunc(repo.Remotes, func(name string) bool { return slices.Contains(mine, name) }) {
+				continue
+			}
+			for _, w := range repo.Worktrees {
+				for _, s := range w.Sessions {
+					if s.Subagent {
+						continue
+					}
+					if !header {
+						b.WriteString("Live sessions in clones of this repository on other machines:\n")
+						header = true
+					}
+					fmt.Fprintf(&b, "- %s, %s [%s], %s: %s\n", m.Machine, w.Name, w.Branch, s.Agent, quoted(s.Intent, s.Stale))
+				}
+			}
+		}
 	}
 	return b.String(), nil
 }

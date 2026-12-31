@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -38,6 +39,22 @@ func where(ctx context.Context, cwd string) (repo, worktree string, err error) {
 		return "", "", err
 	}
 	return repo, worktree, nil
+}
+
+var remoteURL = regexp.MustCompile(`^(?:[a-z+]+://)?(?:[^/@]*@)?([^/:.][^/:]*)(?::\d+/|[:/])/*(.+?)(?:\.git)?/*$`)
+
+// remotes names the repo's git remotes in one spelling, so that clones on two machines can be matched.
+// Credentials are dropped, and so is a local path, which means another place on each machine.
+func remotes(ctx context.Context, repo string) []string {
+	out, _ := git(ctx, repo, "config", "--get-regexp", `^remote\..*\.url$`)
+	var names []string
+	for line := range strings.Lines(out) {
+		_, url, _ := strings.Cut(strings.ToLower(strings.TrimSpace(line)), " ")
+		if m := remoteURL.FindStringSubmatch(url); m != nil && !strings.HasPrefix(url, "file:") {
+			names = append(names, m[1]+"/"+m[2])
+		}
+	}
+	return names
 }
 
 type Worktree struct {

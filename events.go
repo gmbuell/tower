@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -119,29 +120,94 @@ func shellQuote(text string) string {
 	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
 }
 
-// cmdLog prints what agents reported with `tower done`, oldest first so the newest ends up next to the prompt.
+// logNote is one `tower done` note, with the goals the agent stated since its previous one.
+type logNote struct {
+	Event
+	Goals   []string `json:"goals,omitempty"`
+	machine string
+}
+
+// cmdLog prints what agents reported with `tower done`, on this machine and, unless local, on every other,
+// oldest first so the newest ends up next to the prompt.
 // shortcut: prints the whole history; add a limit or a repo filter when it gets long.
-func cmdLog(st *Store, out io.Writer) error {
+func cmdLog(st *Store, out io.Writer, asJSON, local bool) error {
+	notes, err := finished(st)
+	if err != nil {
+		return err
+	}
+	var others []answer
+	if !local {
+		ctx, cancel := context.WithTimeout(context.Background(), askBudget)
+		defer cancel()
+		others = ask(ctx, "log")
+	}
+	if asJSON {
+		return printJSON(out, "notes", notes, others)
+	}
+	for _, m := range others {
+		for _, n := range m.Notes {
+			n.machine = m.Machine
+			notes = append(notes, n)
+		}
+	}
+	slices.SortStableFunc(notes, func(a, b logNote) int { return a.Time.Compare(b.Time) })
+	for _, n := range notes {
+		where, resumeOn := "", ""
+		if len(others) > 0 {
+			where = cmp.Or(n.machine, thisMachine()) + "  "
+		}
+		if n.machine != "" {
+			resumeOn = " on " + n.machine
+		}
+		who := n.Agent
+		if n.Sub {
+			who += " subagent"
+		}
+		fmt.Fprintf(out, "%s  %s%s [%s]  %s\n", n.Time.Local().Format("2006-01-02 15:04"), where,
+			filepath.Base(mainDir(n.Repo)), cmp.Or(n.Branch, "?"), who)
+		for _, goal := range n.Goals {
+			fmt.Fprintf(out, "  goal  %s\n", goal)
+		}
+		fmt.Fprintf(out, "  done  %s\n", n.Note)
+		if n.Next != "" {
+			fmt.Fprintf(out, "  next  %s\n", n.Next)
+		}
+		if resume := n.resume(); resume != "" {
+			fmt.Fprintf(out, "  resume%s  %s\n", resumeOn, resume)
+		}
+	}
+	if len(notes) == 0 {
+		fmt.Fprintln(out, "tower: nothing finished yet")
+	}
+	for _, m := range others {
+		if m.Error != "" {
+			fmt.Fprintf(out, "%s: %s\n", m.Machine, m.Error)
+		}
+	}
+	return nil
+}
+
+// finished reads this machine's notes, oldest first.
+func finished(st *Store) ([]logNote, error) {
 	// Files are monthly and Glob sorts, so this reads in time order.
 	files, _ := filepath.Glob(filepath.Join(st.dir, "events", "*.jsonl"))
-	found := false
+	notes := []logNote{}
 	// Each note follows the goals the agent stated with `tower intent` since its previous note.
 	// An intent taken from a prompt is left out: it may be a prompt the work never answered.
 	goals := map[string][]string{}
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for line := range bytes.Lines(data) {
 			var e Event
 			if json.Unmarshal(line, &e) != nil {
 				continue
 			}
-			key, who := e.ID, e.Agent
+			key := e.ID
 			if e.Sub {
 				key += "\x00" + e.Worktree
-				who += " subagent"
 			}
 			if e.Kind == "intent" && e.Reason == "command" && !slices.Contains(goals[key], e.Intent) {
 				goals[key] = append(goals[key], e.Intent)
@@ -149,24 +215,9 @@ func cmdLog(st *Store, out io.Writer) error {
 			if e.Kind != "done" {
 				continue
 			}
-			fmt.Fprintf(out, "%s  %s [%s]  %s\n", e.Time.Local().Format("2006-01-02 15:04"),
-				filepath.Base(mainDir(e.Repo)), cmp.Or(e.Branch, "?"), who)
-			for _, goal := range goals[key] {
-				fmt.Fprintf(out, "  goal  %s\n", goal)
-			}
-			fmt.Fprintf(out, "  done  %s\n", e.Note)
-			if e.Next != "" {
-				fmt.Fprintf(out, "  next  %s\n", e.Next)
-			}
-			if resume := e.resume(); resume != "" {
-				fmt.Fprintf(out, "  resume  %s\n", resume)
-			}
+			notes = append(notes, logNote{Event: e, Goals: goals[key]})
 			delete(goals, key)
-			found = true
 		}
 	}
-	if !found {
-		fmt.Fprintln(out, "tower: nothing finished yet")
-	}
-	return nil
+	return notes, nil
 }
