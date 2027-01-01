@@ -249,8 +249,8 @@ func TestPsInfo(t *testing.T) {
 	if _, start, _ := psInfo(1 << 30); start != 0 {
 		t.Fatalf("missing process has start %d", start)
 	}
+	defer func(old bool) { hasProc = old }(hasProc)
 	hasProc = false
-	defer func() { hasProc = true }()
 	if procStart(os.Getpid()) != start || procParent(os.Getpid()) != parent {
 		t.Fatal("procStart and procParent do not use ps")
 	}
@@ -641,8 +641,8 @@ func TestHoldsThreadWithLsof(t *testing.T) {
 	}
 	st, root, _, _ := setup(t)
 	codexStart(t, st, "0199-open", root)
+	defer func(old bool) { hasProc = old }(hasProc)
 	hasProc = false
-	defer func() { hasProc = true }()
 	if !holdsThread(os.Getpid(), "0199-open") || holdsThread(os.Getpid(), "0199-shut") {
 		t.Fatal("holdsThread misreads lsof")
 	}
